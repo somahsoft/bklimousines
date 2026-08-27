@@ -1,21 +1,25 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
+
 from sqlalchemy.orm import Session
+
 from fastapi.security import OAuth2PasswordRequestForm
+
 from .schemas import UserRead, UserWrite, Credentials, AccessTokensResponse
+
 from .models import User, BlacklistedToken
-from .dependencies import oauth2_scheme
+
+from .dependencies import oauth2_scheme, access_token_no_blacklisted_required
+
 from ..dependencies import get_database
+
 from authx import AuthX, AuthXConfig, TokenResponse, TokenPayload
+
 from ..config import app_settings
 
-config = AuthXConfig(
-    JWT_SECRET_KEY=app_settings.secret_key,
-    JWT_TOKEN_LOCATION=["headers", "cookies"],
-)
-
-authx: AuthX = AuthX(config=config)
+from .libs import authx
 
 # All endpoint related to authentification a
+
 auth_router = APIRouter(prefix="/users")
 
 
@@ -49,6 +53,7 @@ def login(
     # Generate token for authentificated user
 
     token_pair: TokenResponse = authx.create_token_pair(uid=str(user_db.slug))
+
     authx.set_refresh_cookies(token=token_pair.refresh_token, response=response)
 
     user_db.update_last_login(session=session)
@@ -97,37 +102,26 @@ def signup(user: UserWrite, session: Session = Depends(get_database)) -> UserRea
     session.refresh(user_db)
 
     return UserRead(
-        first_name=user_db.first_name,
-        last_name=user_db.last_name,
-        email=user_db.email,
-        phone=user_db.phone,
-        slug=user_db.slug,
+        first_name=str(user_db.first_name),
+        last_name=str(user_db.last_name),
+        email=str(user_db.email),
+        phone=str(user_db.phone),
+        slug=str(user_db.slug),
     )
 
 
 @auth_router.post("/logout")
 def logout(
     response: Response,
-    payload_token: TokenPayload = Depends(authx.access_token_required),
+    payload: TokenPayload = Depends(access_token_no_blacklisted_required),
     session: Session = Depends(get_database),
 ):
 
-    token_blacklisted = (
-        session.query(BlacklistedToken)
-        .filter(BlacklistedToken.jti == payload_token.jti)
-        .first()
-    )
-
-    if token_blacklisted:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Token already blacklisted",
-        )
-
-    token = BlacklistedToken(jti=payload_token.jti, token_type=payload_token.type)
+    token = BlacklistedToken(jti=payload.jti, token_type=payload.type)
 
     session.add(token)
     session.commit()
+
     authx.unset_refresh_cookies(response=response)
 
     return {
@@ -137,24 +131,30 @@ def logout(
 
 @auth_router.post("/refresh")
 async def refresh(request: Request):
+
     try:
+
         refresh_token = await authx.get_refresh_token_from_request(
             request=request, locations=["cookies"]
         )
+
     except Exception as e:
+
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(e),
         )
 
     try:
+
         payload = authx.verify_token(
             token=refresh_token, verify_type=True, verify_csrf=True
         )
+
     except Exception as e:
+
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(e)
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
         )
 
     acess_token = authx.create_access_token(uid=payload.sub)
@@ -164,10 +164,17 @@ async def refresh(request: Request):
 
 @auth_router.get("/me")
 def get_me(
-    payload: TokenPayload = Depends(authx.access_token_required),
+    payload: TokenPayload = Depends(access_token_no_blacklisted_required),
     session: Session = Depends(get_database),
 ):
+
     user_db: User | None = session.query(User).filter(User.slug == payload.sub).first()
+
+    if not user_db:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User Does not exist"
+        )
 
     return UserRead(
         first_name=str(user_db.first_name),

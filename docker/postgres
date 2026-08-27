@@ -1,0 +1,6 @@
+FROM postgres:latest
+
+ENV POSTGRES_USER=luso
+ENV POSTGRES_PASSWORD=lusolimousine
+
+EXPOSE 5432

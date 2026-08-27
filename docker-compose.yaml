@@ -1,0 +1,30 @@
+services:
+  db:
+    build:
+      context: .
+      dockerfile: docker/postgres
+    container_name: lusolimousine_db
+    environment:
+      POSTGRES_DB: lusolimousine_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - lusolimousine_db:/var/lib/postgresql
+    restart: unless-stopped
+
+  db-test:
+    build:
+      context: .
+      dockerfile: docker/postgres
+    container_name: lusolimousine_db_test
+    environment:
+      POSTGRES_DB: lusolimousine_db_test
+    ports:
+      - "5433:5432"
+    volumes:
+      - lusolimousine_db_test:/var/lib/postgresql
+    restart: unless-stopped
+
+volumes:
+  lusolimousine_db:
+  lusolimousine_db_test:

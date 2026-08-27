@@ -12,3 +12,8 @@ dependencies = [
     "fastapi[standard]>=0.140.0",
     "sqlalchemy>=2.0.51",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
