@@ -10,6 +10,7 @@ dependencies = [
     "bcrypt>=5.0.0",
     "black>=26.5.1",
     "fastapi[standard]>=0.140.0",
+    "psycopg2>=2.9.12",
     "sqlalchemy>=2.0.51",
 ]
 

@@ -2,6 +2,8 @@ from sqlalchemy import Column, String, Integer, Boolean, DateTime, Text
 
 from sqlalchemy.orm import Session
 
+from sqlalchemy.dialects.postgresql import UUID
+
 from src.database import Base
 
 from typing import Any
@@ -28,7 +30,7 @@ class User(Base):
 
     phone = Column(String(50), nullable=False, index=True)
 
-    slug = Column(String(255), default=lambda: str(uuid.uuid4()), index=True)
+    slug = Column(UUID(as_uuid=True), default=lambda: uuid.uuid4(), index=True, unique=True)
 
     is_active = Column(Boolean, default=False)
 
@@ -46,7 +48,7 @@ class User(Base):
 
     def __repr__(self):
 
-        return f"<User(id={self.id}, username='{self.username}', email='{self.email}')>"
+        return f"<User(id={self.id}, name='{self.display_name}', email='{self.email}')>"
 
     def set_hash_password(self, password: str) -> None:
         """Hash and set the user's password."""

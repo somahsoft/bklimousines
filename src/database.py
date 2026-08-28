@@ -2,9 +2,10 @@ from sqlalchemy.engine import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm import declarative_base
 from typing import Any
+from .config import app_settings
 
 engine = create_engine(
-    "sqlite:///app.db",
+    url=app_settings.database_url,
     echo=True,
 )
 
