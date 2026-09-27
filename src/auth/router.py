@@ -1,24 +1,50 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
+from fastapi.responses import JSONResponse
 
 from sqlalchemy.orm import Session
 
+
 from fastapi.security import OAuth2PasswordRequestForm
 
-from .schemas import UserRead, UserWrite, Credentials, AccessTokensResponse
+from .schemas import (
+    UserRead,
+    UserWrite,
+    Credentials,
+    AccessTokensResponse,
+    PasswordResetRequest,
+    PasswordResetConfirm,
+)
+
 
 from .models import User, BlacklistedToken
 
-from .dependencies import oauth2_scheme, access_token_no_blacklisted_required
+from .dependencies import (
+    oauth2_scheme,
+    access_token_no_blacklisted_required,
+    get_current_user,
+)
+
 
 from ..dependencies import get_database
 
+
 from authx import AuthX, AuthXConfig, TokenResponse, TokenPayload
+
 
 from ..config import app_settings
 
+
 from .libs import authx
 
+
+from jose import jwe
+
+import json
+
+from datetime import datetime, timedelta
+
 # All endpoint related to authentification a
+
 
 auth_router = APIRouter(prefix="/users")
 
@@ -163,23 +189,90 @@ async def refresh(request: Request):
 
 
 @auth_router.get("/me")
-def get_me(
-    payload: TokenPayload = Depends(access_token_no_blacklisted_required),
+def get_me(user: User = Depends(get_current_user)):
+
+    return UserRead(
+        first_name=str(user.first_name),
+        last_name=str(user.last_name),
+        email=str(user.email),
+        phone=str(user.phone),
+        slug=str(user.slug),
+    )
+
+
+@auth_router.post("/password-reset-request")
+def password_reset_request(
+    password_reset_request: PasswordResetRequest,
     session: Session = Depends(get_database),
 ):
 
-    user_db: User | None = session.query(User).filter(User.slug == payload.sub).first()
+    user: User | None = (
+        session.query(User).filter(User.email == password_reset_request.email).first()
+    )
 
-    if not user_db:
+    if not user:
 
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="User Does not exist"
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="email address is not found",
         )
 
-    return UserRead(
-        first_name=str(user_db.first_name),
-        last_name=str(user_db.last_name),
-        email=str(user_db.email),
-        phone=str(user_db.phone),
-        slug=str(user_db.slug),
-    )
+    expiration_time = (datetime.utcnow() + timedelta(minutes=15)).timestamp()
+    data = {"sub": str(user.slug), "exp": expiration_time}
+
+    token = jwe.encrypt(
+        plaintext=json.dumps(data),
+        key=bytes.fromhex(app_settings.password_reset_key),
+        algorithm="dir",
+        encryption="A256GCM",
+    ).decode("utf-8")
+
+    return f"{app_settings.base_host_url}{app_settings.password_reset_confirm_url}?token={token}"
+
+
+@auth_router.post("/password-reset-confirm/")
+def password_reset_confirm(
+    token: str,
+    password_reset_confirm: PasswordResetConfirm,
+    session: Session = Depends(get_database),
+):
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or missing token"
+        )
+
+    if password_reset_confirm.password != password_reset_confirm.password_repeat:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Both passwords don't match, repeate again",
+        )
+
+    try:
+        claim = jwe.decrypt(
+            jwe_str=token, key=bytes.fromhex(app_settings.password_reset_key)
+        )
+
+        data = json.loads(claim)
+        expiration_time = datetime.fromtimestamp(data['exp'])
+        if(expiration_time <= datetime.utcnow()):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired token. Retry again with new token"
+            )
+
+
+        user: User | None = session.query(User).filter(User.slug == data['sub']).first()
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No user found with the token"
+            )
+        user.set_hash_password(password=password_reset_confirm.password)
+        content = {
+            "detail": "password has been successfuly changed",
+            "success": True
+        }
+        return JSONResponse(content=content, status_code=status.HTTP_200_OK)
+    except Exception as ex:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{ex}")

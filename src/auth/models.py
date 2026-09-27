@@ -30,7 +30,9 @@ class User(Base):
 
     phone = Column(String(50), nullable=False, index=True)
 
-    slug = Column(UUID(as_uuid=True), default=lambda: uuid.uuid4(), index=True, unique=True)
+    slug = Column(
+        UUID(as_uuid=True), default=lambda: uuid.uuid4(), index=True, unique=True
+    )
 
     is_active = Column(Boolean, default=False)
 

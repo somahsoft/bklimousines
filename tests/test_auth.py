@@ -1,0 +1,334 @@
+import uuid
+import jwt
+from datetime import timedelta
+from fastapi import status
+from authx import TokenPayload
+from src.auth.models import User, BlacklistedToken
+from src.auth.libs import authx
+from src.main import app
+from src.auth.schemas import UserWrite
+from src.auth.dependencies import access_token_no_blacklisted_required
+
+# Endpoint for get user information
+
+
+def test_get_user_me(authenticated_client):
+    response = authenticated_client.get("/users/me")
+    assert response.status_code == status.HTTP_200_OK
+
+    data = response.json()
+    assert data["first_name"] == "Abdiwali"
+    assert data["email"] == "abdiwali.maxamed.hersi@gmail.com"
+
+
+def test_get_user_me_no_user(client):
+    response = client.get("/users/me")
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    data = response.json()
+    assert "Error" in data["message"]
+    assert data["error_type"] == "MissingTokenError"
+
+
+def test_get_user_me_invalid_user(invalid_user_client):
+    response = invalid_user_client.get("/users/me")
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    data = response.json()
+    assert "User" in data["detail"]
+
+
+# Endpoint for token refresh
+
+
+def test_token_refresh(client):
+    refresh_token = authx.create_refresh_token(uid="test-user-id")
+
+    # Decode without verifying the signature.
+    # We're only reading the CSRF claim.
+    payload = jwt.decode(
+        refresh_token,
+        options={"verify_signature": False},
+    )
+
+    csrf_token = payload["csrf"]
+
+    client.cookies.set(
+        "refresh_token_cookie",
+        refresh_token,
+    )
+
+    client.headers["X-CSRF-TOKEN"] = csrf_token
+
+    response = client.post("/users/refresh")
+
+    assert response.status_code == status.HTTP_200_OK
+
+    data = response.json()
+
+    assert "access_token" in data
+    assert data["type"] == "bearer"
+    assert data["access_token"]
+
+
+def test_token_refresh_missing_cookie(client):
+    response = client.post("/users/refresh")
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    data = response.json()
+    assert "Missing cookie" in data["detail"]
+
+
+def test_refresh_with_access_token(client):
+    access_token = authx.create_access_token(uid="test-user-id")
+
+    client.cookies.set(
+        "refresh_token_cookie",
+        access_token,
+    )
+
+    csrf_token = str(uuid.uuid4())
+
+    client.cookies.set(
+        "crf_token_cookie",
+        csrf_token,
+    )
+
+    client.headers["X-CSRF-TOKEN"] = csrf_token
+
+    response = client.post("/users/refresh")
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    data = response.json()
+    assert "'refresh' token required" in data["detail"]
+
+
+#  Endpoint for logout user
+def test_user_logout_with_no_token(client):
+    response = client.post("/users/logout")
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    data = response.json()
+    assert data["message"] == "Token Error"
+    assert data["error_type"] == "MissingTokenError"
+
+
+def test_user_logout_with_expired_token(client):
+    expired_token = authx.create_access_token(
+        uid="test-user-id", expiry=timedelta(minutes=-30)
+    )
+
+    client.headers["Authorization"] = f"Bearer {expired_token}"
+
+    response = client.post("/users/logout")
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    data = response.json()
+    assert data["message"] == "Token has expired"
+    assert data["error_type"] == "TokenExpiredError"
+
+
+def test_user_logout_with_blacklisted_token(client, db_session):
+    access_token = authx.create_access_token(uid="test-user-id")
+
+    payload = jwt.decode(
+        access_token,
+        options={"verify_signature": False},
+    )
+
+    blacklisted_token = BlacklistedToken(
+        jti=payload["jti"],
+        token_type=payload["type"],
+    )
+
+    db_session.add(blacklisted_token)
+    db_session.commit()
+
+    client.headers["Authorization"] = f"Bearer {access_token}"
+
+    response = client.post("/users/logout")
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    data = response.json()
+    assert data["message"] == "Invalid token"
+    assert data["error_type"] == "RevokedTokenError"
+
+
+def test_user_logout(client, db_session):
+    access_token = authx.create_access_token(uid="test-user-id")
+    refresh_token = authx.create_refresh_token(uid="test-user-id")
+
+    client.headers["Authorization"] = f"Bearer {access_token}"
+    client.cookies.set("refresh_token_cookie", refresh_token)
+
+    response = client.post("/users/logout")
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.cookies.get("refresh_token_cookie") == None
+
+    data = response.json()
+    assert data["detail"] == "User successfully disconnected"
+
+    blacklisted_token = db_session.query(BlacklistedToken).filter(
+        BlacklistedToken.jti == "test-user-id"
+    )
+    assert blacklisted_token
+
+
+def test_user_signup_empty_body(client):
+    response = client.post(url="/users/signup", json={})
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    errors = response.json()["detail"]
+
+    for field_name, field_info in UserWrite.model_fields.items():
+        # Only test fields that don't have a default value
+        if field_info.is_required():
+            assert any(
+                error["loc"] == ["body", field_name]
+                and error["msg"] == "Field required"
+                for error in errors
+            )
+
+
+def test_user_signup_minium_length_first_name(client):
+    user = {
+        "first_name": "d",
+        "last_name": "test",
+        "email": "test@example.com",
+        "phone": "+410764833317",
+        "password": "password",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "first_name"]
+    assert "2 characters" in error["msg"]
+    assert error["type"] == "string_too_short"
+
+
+def test_user_signup_max_length_first_name(client):
+    first_name_too_long = "d" * 51
+    user = {
+        "first_name": first_name_too_long,
+        "last_name": "test",
+        "email": "test@example.com",
+        "phone": "+410764833317",
+        "password": "password",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "first_name"]
+    assert "50 characters" in error["msg"]
+    assert error["type"] == "string_too_long"
+
+
+def test_user_signup_minium_length_last_name(client):
+    user = {
+        "first_name": "test",
+        "last_name": "t",
+        "email": "test@example.com",
+        "phone": "+410764833317",
+        "password": "password",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "last_name"]
+    assert "2 characters" in error["msg"]
+    assert error["type"] == "string_too_short"
+
+
+def test_user_signup_max_length_last_name(client):
+    last_name_too_long = "d" * 51
+    user = {
+        "first_name": "test",
+        "last_name": last_name_too_long,
+        "email": "test@example.com",
+        "phone": "+410764833317",
+        "password": "password",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "last_name"]
+    assert "50 characters" in error["msg"]
+    assert error["type"] == "string_too_long"
+
+
+def test_user_signup_invalid_atsign_email(client):
+    invalid_email = "test.example.com"
+    user = {
+        "first_name": "test",
+        "last_name": "example",
+        "email": invalid_email,
+        "phone": "+410764833317",
+        "password": "password",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "email"]
+    assert "must have an @-sign" in error["msg"]
+    assert error["type"] == "value_error"
+
+
+def test_user_signup_invalid_domain_email(client):
+    invalid_email = "test@example."
+    user = {
+        "first_name": "test",
+        "last_name": "example",
+        "email": invalid_email,
+        "phone": "+410764833317",
+        "password": "password",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "email"]
+    assert "not a valid email" in error["msg"]
+    assert error["type"] == "value_error"
+
+
+def test_user_signup_minimum_length_phone(client):
+    invalid_phone = "123"
+    user = {
+        "first_name": "test",
+        "last_name": "example",
+        "email": "test@example.com",
+        "phone": invalid_phone,
+        "password": "password",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "phone"]
+    assert "7 characters" in error["msg"]
+    assert error["type"] == "string_too_short"
+
+
+def test_user_signup_max_length_phone(client):
+    invalid_phone = "1" * 51
+    user = {
+        "first_name": "test",
+        "last_name": "example",
+        "email": "test@example.com",
+        "phone": invalid_phone,
+        "password": "password",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "phone"]
+    assert "14 characters" in error["msg"]
+    assert error["type"] == "string_too_long"
