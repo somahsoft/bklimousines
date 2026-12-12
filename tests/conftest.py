@@ -20,8 +20,9 @@ def create_test_user(db_session):
     user = User(
         first_name="Abdiwali",
         last_name="Maxamed",
-        email="abdiwali.maxamed.hersi@gmail.com",
+        email="testuser@example.com",
         phone="+41764833317",
+        is_active=True,
     )
     user.set_hash_password(password="Maxamed@05121985")
     db_session.add(user)

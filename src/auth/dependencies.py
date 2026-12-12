@@ -38,7 +38,7 @@ def access_token_no_blacklisted_required(
 def get_current_user(
     payload: TokenPayload = Depends(access_token_no_blacklisted_required),
     session: Session = Depends(get_database),
-) -> User | None:
+) -> User:
 
     user: User | None = session.query(User).filter(User.slug == payload.sub).first()
 
