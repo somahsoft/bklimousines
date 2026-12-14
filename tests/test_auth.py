@@ -72,6 +72,7 @@ def test_token_refresh(client):
     data = response.json()
 
     assert "access_token" in data
+    assert "refresh_token" in data
     assert data["type"] == "bearer"
     assert data["access_token"]
 
@@ -82,6 +83,21 @@ def test_token_refresh_missing_cookie(client):
 
     data = response.json()
     assert "Missing cookie" in data["detail"]
+
+
+def test_token_refresh_with_body_token(client):
+    refresh_token = authx.create_refresh_token(uid="test-user-id")
+
+    response = client.post(
+        "/users/refresh",
+        json={"refresh_token": refresh_token},
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert "access_token" in data
+    assert "refresh_token" in data
+    assert data["type"] == "bearer"
 
 
 def test_refresh_with_access_token(client):
@@ -179,6 +195,28 @@ def test_user_logout(client, db_session):
         BlacklistedToken.jti == "test-user-id"
     )
     assert blacklisted_token
+
+
+def test_user_logout_blacklists_refresh_token(client, db_session):
+    access_token = authx.create_access_token(uid="test-user-id")
+    refresh_token = authx.create_refresh_token(uid="test-user-id")
+
+    refresh_payload = jwt.decode(refresh_token, options={"verify_signature": False})
+
+    client.headers["Authorization"] = f"Bearer {access_token}"
+
+    response = client.post(
+        "/users/logout",
+        json={"refresh_token": refresh_token},
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+
+    blacklisted = db_session.query(BlacklistedToken).filter(
+        BlacklistedToken.jti == refresh_payload["jti"]
+    ).first()
+    assert blacklisted is not None
+    assert blacklisted.token_type == "refresh"
 
 
 def test_user_signup_empty_body(client):
@@ -371,6 +409,7 @@ def test_user_login_success(client, db_session):
     assert response.status_code == status.HTTP_200_OK
     data = response.json()
     assert "access_token" in data
+    assert "refresh_token" in data
     assert data["type"] == "bearer"
 
 

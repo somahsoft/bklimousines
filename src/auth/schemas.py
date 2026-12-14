@@ -14,7 +14,16 @@ def _validate_password_complexity(value: str) -> str:
 
 class AccessTokensResponse(BaseModel):
     access_token: str
+    refresh_token: str
     type: str
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str | None = None
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = None
 
 
 class PasswordResetRequest(BaseModel):

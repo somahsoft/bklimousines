@@ -1,5 +1,6 @@
 from fastapi import (
     APIRouter,
+    Body,
     Depends,
     HTTPException,
     status,
@@ -18,6 +19,8 @@ from .schemas import (
     UserRead,
     UserWrite,
     AccessTokensResponse,
+    RefreshTokenRequest,
+    LogoutRequest,
     PasswordResetRequest,
     PasswordResetConfirm,
 )
@@ -37,6 +40,7 @@ from ..dependencies import get_database
 
 
 from authx import AuthX, AuthXConfig, TokenResponse, TokenPayload
+from authx.schema import RequestToken
 
 
 from ..config import app_settings
@@ -90,7 +94,9 @@ def login(
     user_db.update_last_login(session=session)
 
     return AccessTokensResponse(
-        access_token=token_pair.access_token, type=token_pair.token_type
+        access_token=token_pair.access_token,
+        refresh_token=token_pair.refresh_token,
+        type=token_pair.token_type,
     )
 
 
@@ -144,13 +150,23 @@ def signup(user: UserWrite, session: Session = Depends(get_database)) -> UserRea
 @auth_router.post("/logout")
 def logout(
     response: Response,
+    body: LogoutRequest = Body(default=LogoutRequest()),
     payload: TokenPayload = Depends(access_token_no_blacklisted_required),
     session: Session = Depends(get_database),
 ):
 
-    token = BlacklistedToken(jti=payload.jti, token_type=payload.type)
+    session.add(BlacklistedToken(jti=payload.jti, token_type=payload.type))
 
-    session.add(token)
+    if body.refresh_token:
+        try:
+            rt_obj = RequestToken(
+                token=body.refresh_token, csrf="", type="refresh", location="headers"
+            )
+            refresh_payload = authx.verify_token(token=rt_obj, verify_type=True, verify_csrf=False)
+            session.add(BlacklistedToken(jti=refresh_payload.jti, token_type="refresh"))
+        except Exception:
+            pass
+
     session.commit()
 
     authx.unset_refresh_cookies(response=response)
@@ -161,36 +177,45 @@ def logout(
 
 
 @auth_router.post("/refresh")
-async def refresh(request: Request):
+async def refresh(
+    request: Request,
+    body: RefreshTokenRequest = Body(default=RefreshTokenRequest()),
+):
+
+    if body.refresh_token:
+        token_obj = RequestToken(
+            token=body.refresh_token, csrf="", type="refresh", location="headers"
+        )
+        verify_csrf = False
+    else:
+        try:
+            token_obj = await authx.get_refresh_token_from_request(
+                request=request, locations=["cookies"]
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(e),
+            )
+        verify_csrf = True
 
     try:
-
-        refresh_token = await authx.get_refresh_token_from_request(
-            request=request, locations=["cookies"]
-        )
-
-    except Exception as e:
-
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(e),
-        )
-
-    try:
-
         payload = authx.verify_token(
-            token=refresh_token, verify_type=True, verify_csrf=True
+            token=token_obj, verify_type=True, verify_csrf=verify_csrf
         )
-
     except Exception as e:
-
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
         )
 
-    acess_token = authx.create_access_token(uid=payload.sub)
+    access_token = authx.create_access_token(uid=payload.sub)
+    refresh_token_new = authx.create_refresh_token(uid=payload.sub)
 
-    return AccessTokensResponse(access_token=acess_token, type="bearer")
+    return AccessTokensResponse(
+        access_token=access_token,
+        refresh_token=refresh_token_new,
+        type="bearer",
+    )
 
 
 @auth_router.get("/me")
