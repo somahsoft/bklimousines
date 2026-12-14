@@ -220,7 +220,7 @@ def password_reset_request(
         return {"detail": "If that email address is registered, a password reset link has been sent."}
 
     expiration_time = (
-        datetime.utcnow()
+        datetime.now(timezone.utc)
         + timedelta(minutes=app_settings.password_reset_expiration_in_minutes)
     ).timestamp()
     
@@ -281,8 +281,8 @@ def password_reset_confirm(
         )
 
     data = json.loads(claim)
-    expiration_time = datetime.utcfromtimestamp(data["exp"])
-    if expiration_time <= datetime.utcnow():
+    expiration_time = datetime.fromtimestamp(data["exp"], tz=timezone.utc)
+    if expiration_time <= datetime.now(timezone.utc):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired token. Retry again with new token",

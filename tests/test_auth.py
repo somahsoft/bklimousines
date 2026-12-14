@@ -1,8 +1,12 @@
+import json
 import uuid
 import jwt
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
 from fastapi import status
 from authx import TokenPayload
+from jose import jwe
+from src.config import app_settings
 from src.auth.models import User, BlacklistedToken
 from src.auth.libs import authx
 from src.main import app
@@ -412,6 +416,40 @@ def test_user_login_inactive_user(client, db_session):
 # Signup duplicate constraint tests
 
 
+def test_user_signup_success(client):
+    user = {
+        "first_name": "Test",
+        "last_name": "User",
+        "email": "newuser@example.com",
+        "phone": "+41764833319",
+        "password": "ValidPass@1",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_200_OK
+
+    data = response.json()
+    assert data["first_name"] == "Test"
+    assert data["email"] == "newuser@example.com"
+    assert "slug" in data
+
+
+def test_user_signup_success(client):
+    user = {
+        "first_name": "Test",
+        "last_name": "User",
+        "email": "newuser@example.com",
+        "phone": "+41764833319",
+        "password": "ValidPass@1",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_200_OK
+
+    data = response.json()
+    assert data["first_name"] == "Test"
+    assert data["email"] == "newuser@example.com"
+    assert "slug" in data
+
+
 def test_user_signup_duplicate_email(client, db_session):
     create_test_user(db_session)
     user = {
@@ -486,3 +524,90 @@ def test_user_signup_password_no_special_char(client):
     error = response.json()["detail"][0]
     assert error["loc"] == ["body", "password"]
     assert "special" in error["msg"]
+
+
+# --- Password reset helpers & tests ---
+
+
+def make_reset_token(sub: str, offset_minutes: int = 30) -> str:
+    exp = (datetime.now(timezone.utc) + timedelta(minutes=offset_minutes)).timestamp()
+    return jwe.encrypt(
+        plaintext=json.dumps({"sub": sub, "exp": exp}),
+        key=bytes.fromhex(app_settings.password_reset_key.get_secret_value()),
+        algorithm="dir",
+        encryption="A256GCM",
+    ).decode("utf-8")
+
+
+def test_password_reset_request_unknown_email(client):
+    response = client.post(
+        "/users/password-reset-request",
+        json={"email": "nobody@example.com"},
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert "If that email address is registered" in response.json()["detail"]
+
+
+@patch("src.auth.router.fast_mail.send_message", new_callable=AsyncMock)
+def test_password_reset_request_known_email(mock_send, client, db_session):
+    create_test_user(db_session)
+    response = client.post(
+        "/users/password-reset-request",
+        json={"email": "testuser@example.com"},
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert "If that email address is registered" in response.json()["detail"]
+    mock_send.assert_called_once()
+
+
+def test_password_reset_confirm_passwords_mismatch(client, db_session):
+    user = create_test_user(db_session)
+    token = make_reset_token(str(user.slug))
+    response = client.post(
+        "/users/password-reset-confirm/",
+        params={"token": token},
+        json={"password": "ValidPass@1", "password_repeat": "Different@1"},
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "don't match" in response.json()["detail"]
+
+
+def test_password_reset_confirm_expired_token(client):
+    token = make_reset_token(str(uuid.uuid4()), offset_minutes=-1)
+    response = client.post(
+        "/users/password-reset-confirm/",
+        params={"token": token},
+        json={"password": "ValidPass@1", "password_repeat": "ValidPass@1"},
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "Invalid or expired token" in response.json()["detail"]
+
+
+def test_password_reset_confirm_user_not_found(client):
+    token = make_reset_token(str(uuid.uuid4()))
+    response = client.post(
+        "/users/password-reset-confirm/",
+        params={"token": token},
+        json={"password": "ValidPass@1", "password_repeat": "ValidPass@1"},
+    )
+    print(response.json())
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert "No user found" in response.json()["detail"]
+
+
+def test_password_reset_confirm_success(client, db_session):
+    user = create_test_user(db_session)
+    token = make_reset_token(str(user.slug))
+    new_password = "NewPass@99"
+    response = client.post(
+        "/users/password-reset-confirm/",
+        params={"token": token},
+        json={"password": new_password, "password_repeat": new_password},
+    )
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert data["success"] is True
+    assert "successfuly changed" in data["detail"]
+
+    db_session.refresh(user)
+    assert user.verify_password(new_password)
