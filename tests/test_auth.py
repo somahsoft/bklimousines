@@ -8,6 +8,7 @@ from src.auth.libs import authx
 from src.main import app
 from src.auth.schemas import UserWrite
 from src.auth.dependencies import access_token_no_blacklisted_required
+from tests.conftest import create_test_user
 
 # Endpoint for get user information
 
@@ -18,7 +19,7 @@ def test_get_user_me(authenticated_client):
 
     data = response.json()
     assert data["first_name"] == "Abdiwali"
-    assert data["email"] == "abdiwali.maxamed.hersi@gmail.com"
+    assert data["email"] == "testuser@example.com"
 
 
 def test_get_user_me_no_user(client):
@@ -198,7 +199,7 @@ def test_user_signup_minium_length_first_name(client):
         "last_name": "test",
         "email": "test@example.com",
         "phone": "+410764833317",
-        "password": "password",
+        "password": "ValidPass@1",
     }
     response = client.post("/users/signup", json=user)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -216,7 +217,7 @@ def test_user_signup_max_length_first_name(client):
         "last_name": "test",
         "email": "test@example.com",
         "phone": "+410764833317",
-        "password": "password",
+        "password": "ValidPass@1",
     }
     response = client.post("/users/signup", json=user)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -233,7 +234,7 @@ def test_user_signup_minium_length_last_name(client):
         "last_name": "t",
         "email": "test@example.com",
         "phone": "+410764833317",
-        "password": "password",
+        "password": "ValidPass@1",
     }
     response = client.post("/users/signup", json=user)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -251,7 +252,7 @@ def test_user_signup_max_length_last_name(client):
         "last_name": last_name_too_long,
         "email": "test@example.com",
         "phone": "+410764833317",
-        "password": "password",
+        "password": "ValidPass@1",
     }
     response = client.post("/users/signup", json=user)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -269,7 +270,7 @@ def test_user_signup_invalid_atsign_email(client):
         "last_name": "example",
         "email": invalid_email,
         "phone": "+410764833317",
-        "password": "password",
+        "password": "ValidPass@1",
     }
     response = client.post("/users/signup", json=user)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -287,7 +288,7 @@ def test_user_signup_invalid_domain_email(client):
         "last_name": "example",
         "email": invalid_email,
         "phone": "+410764833317",
-        "password": "password",
+        "password": "ValidPass@1",
     }
     response = client.post("/users/signup", json=user)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -305,7 +306,7 @@ def test_user_signup_minimum_length_phone(client):
         "last_name": "example",
         "email": "test@example.com",
         "phone": invalid_phone,
-        "password": "password",
+        "password": "ValidPass@1",
     }
     response = client.post("/users/signup", json=user)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -323,7 +324,7 @@ def test_user_signup_max_length_phone(client):
         "last_name": "example",
         "email": "test@example.com",
         "phone": invalid_phone,
-        "password": "password",
+        "password": "ValidPass@1",
     }
     response = client.post("/users/signup", json=user)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -332,3 +333,156 @@ def test_user_signup_max_length_phone(client):
     assert error["loc"] == ["body", "phone"]
     assert "14 characters" in error["msg"]
     assert error["type"] == "string_too_long"
+
+
+def test_user_password_reset_confirm_no_token(client):
+    response = client.post("/users/password-reset-confirm/")
+    error = response.json()["detail"][0]
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert error["loc"] == ["query", "token"]
+    assert error["type"] == "missing"
+
+
+def test_user_password_reset_confirm_invalid_token(client):
+    token = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..oTz1Bl9ahQOnuQaa.IWcnfs4SX6TcB6le2P_OROg7nPsQPrYMsq.8_MWuqnuXhXKyTP9frh7IA"
+    response = client.post(
+        url=f"/users/password-reset-confirm/?token={token}",
+        json={"password": "ValidPass@1", "password_repeat": "ValidPass@1"},
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "Invalid or expired token" in response.json()["detail"]
+
+
+# Login endpoint tests
+
+
+def test_user_login_success(client, db_session):
+    create_test_user(db_session)
+    response = client.post(
+        "/users/login",
+        data={"username": "testuser@example.com", "password": "Maxamed@05121985"},
+    )
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert "access_token" in data
+    assert data["type"] == "bearer"
+
+
+def test_user_login_wrong_password(client, db_session):
+    create_test_user(db_session)
+    response = client.post(
+        "/users/login",
+        data={"username": "testuser@example.com", "password": "WrongPass@1"},
+    )
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert "Invalid" in response.json()["detail"]
+
+
+def test_user_login_nonexistent_user(client):
+    response = client.post(
+        "/users/login",
+        data={"username": "nobody@example.com", "password": "SomePass@1"},
+    )
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert "Invalid" in response.json()["detail"]
+
+
+def test_user_login_inactive_user(client, db_session):
+    user = User(
+        first_name="Inactive",
+        last_name="User",
+        email="inactive@example.com",
+        phone="+41764833318",
+        is_active=False,
+    )
+    user.set_hash_password("ValidPass@1")
+    db_session.add(user)
+    db_session.commit()
+
+    response = client.post(
+        "/users/login",
+        data={"username": "inactive@example.com", "password": "ValidPass@1"},
+    )
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert "not active" in response.json()["detail"]
+
+
+# Signup duplicate constraint tests
+
+
+def test_user_signup_duplicate_email(client, db_session):
+    create_test_user(db_session)
+    user = {
+        "first_name": "Test",
+        "last_name": "User",
+        "email": "testuser@example.com",
+        "phone": "+41764833318",
+        "password": "ValidPass@1",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "Email" in response.json()["detail"]
+
+
+def test_user_signup_duplicate_phone(client, db_session):
+    create_test_user(db_session)
+    user = {
+        "first_name": "Test",
+        "last_name": "User",
+        "email": "other@example.com",
+        "phone": "+41764833317",
+        "password": "ValidPass@1",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "Phone" in response.json()["detail"]
+
+
+# Password complexity validation tests
+
+
+def test_user_signup_password_no_uppercase(client):
+    user = {
+        "first_name": "Test",
+        "last_name": "User",
+        "email": "test@example.com",
+        "phone": "+41764833317",
+        "password": "nouppercas3@",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "password"]
+    assert "uppercase" in error["msg"]
+
+
+def test_user_signup_password_no_digit(client):
+    user = {
+        "first_name": "Test",
+        "last_name": "User",
+        "email": "test@example.com",
+        "phone": "+41764833317",
+        "password": "NoDigitPass@",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "password"]
+    assert "digit" in error["msg"]
+
+
+def test_user_signup_password_no_special_char(client):
+    user = {
+        "first_name": "Test",
+        "last_name": "User",
+        "email": "test@example.com",
+        "phone": "+41764833317",
+        "password": "NoSpecial123",
+    }
+    response = client.post("/users/signup", json=user)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "password"]
+    assert "special" in error["msg"]

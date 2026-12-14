@@ -72,7 +72,6 @@ class User(Base):
         """Update the last login timestamp."""
 
         self.last_login = datetime.now(timezone.utc)
-        session.flush()
         session.commit()
 
     @property
@@ -85,7 +84,7 @@ class User(Base):
     def display_name(self) -> str:
         """Return the user's display name (full name or username)."""
 
-        return f"{self.first_name} {self.last_name}"
+        return f"{self.first_name.capitalize()} {self.last_name.capitalize()}"
 
 
 class BlacklistedToken(Base):

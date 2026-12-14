@@ -6,7 +6,7 @@ from .config import app_settings
 
 engine = create_engine(
     url=app_settings.database_url,
-    echo=True,
+    echo=app_settings.debug,
 )
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
