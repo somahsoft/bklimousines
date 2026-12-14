@@ -1,11 +1,10 @@
-import json
 import uuid
 import jwt
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 from fastapi import status
 from authx import TokenPayload
-from jose import jwe
+from itsdangerous import URLSafeTimedSerializer
 from src.config import app_settings
 from src.auth.models import User, BlacklistedToken
 from src.auth.libs import authx
@@ -568,14 +567,9 @@ def test_user_signup_password_no_special_char(client):
 # --- Password reset helpers & tests ---
 
 
-def make_reset_token(sub: str, offset_minutes: int = 30) -> str:
-    exp = (datetime.now(timezone.utc) + timedelta(minutes=offset_minutes)).timestamp()
-    return jwe.encrypt(
-        plaintext=json.dumps({"sub": sub, "exp": exp}),
-        key=bytes.fromhex(app_settings.password_reset_key.get_secret_value()),
-        algorithm="dir",
-        encryption="A256GCM",
-    ).decode("utf-8")
+def make_reset_token(sub: str) -> str:
+    s = URLSafeTimedSerializer(app_settings.password_reset_key.get_secret_value())
+    return s.dumps(sub)
 
 
 def test_password_reset_request_unknown_email(client):
@@ -612,12 +606,14 @@ def test_password_reset_confirm_passwords_mismatch(client, db_session):
 
 
 def test_password_reset_confirm_expired_token(client):
-    token = make_reset_token(str(uuid.uuid4()), offset_minutes=-1)
-    response = client.post(
-        "/users/password-reset-confirm/",
-        params={"token": token},
-        json={"password": "ValidPass@1", "password_repeat": "ValidPass@1"},
-    )
+    from itsdangerous import SignatureExpired as _SE
+    token = make_reset_token(str(uuid.uuid4()))
+    with patch("src.auth.router.URLSafeTimedSerializer.loads", side_effect=_SE("expired")):
+        response = client.post(
+            "/users/password-reset-confirm/",
+            params={"token": token},
+            json={"password": "ValidPass@1", "password_repeat": "ValidPass@1"},
+        )
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert "Invalid or expired token" in response.json()["detail"]
 
@@ -629,7 +625,6 @@ def test_password_reset_confirm_user_not_found(client):
         params={"token": token},
         json={"password": "ValidPass@1", "password_repeat": "ValidPass@1"},
     )
-    print(response.json())
     assert response.status_code == status.HTTP_404_NOT_FOUND
     assert "No user found" in response.json()["detail"]
 

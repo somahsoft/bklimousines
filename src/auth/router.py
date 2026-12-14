@@ -49,12 +49,7 @@ from ..config import app_settings
 from .libs import authx
 
 
-from jose import jwe
-from jose.exceptions import JWEError
-
-import json
-
-from datetime import datetime, timedelta, timezone
+from itsdangerous import URLSafeTimedSerializer, SignatureExpired, BadSignature
 
 # All endpoint related to authentification a
 
@@ -244,19 +239,8 @@ def password_reset_request(
     if not user:
         return {"detail": "If that email address is registered, a password reset link has been sent."}
 
-    expiration_time = (
-        datetime.now(timezone.utc)
-        + timedelta(minutes=app_settings.password_reset_expiration_in_minutes)
-    ).timestamp()
-    
-    data = {"sub": str(user.slug), "exp": expiration_time}
-
-    token = jwe.encrypt(
-        plaintext=json.dumps(data),
-        key=bytes.fromhex(app_settings.password_reset_key.get_secret_value()),
-        algorithm="dir",
-        encryption="A256GCM",
-    ).decode("utf-8")
+    s = URLSafeTimedSerializer(app_settings.password_reset_key.get_secret_value())
+    token = s.dumps(str(user.slug))
 
     reset_url = f"{app_settings.base_host_url}{app_settings.password_reset_confirm_url}?token={token}"
 
@@ -295,25 +279,19 @@ def password_reset_confirm(
             detail="Both passwords don't match, repeate again",
         )
 
+    s = URLSafeTimedSerializer(app_settings.password_reset_key.get_secret_value())
     try:
-        claim = jwe.decrypt(
-            jwe_str=token, key=bytes.fromhex(app_settings.password_reset_key.get_secret_value())
+        user_slug = s.loads(
+            token,
+            max_age=app_settings.password_reset_expiration_in_minutes * 60,
         )
-    except JWEError:
+    except (SignatureExpired, BadSignature):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired token. Retry again with new token",
         )
 
-    data = json.loads(claim)
-    expiration_time = datetime.fromtimestamp(data["exp"], tz=timezone.utc)
-    if expiration_time <= datetime.now(timezone.utc):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired token. Retry again with new token",
-        )
-
-    user: User | None = session.query(User).filter(User.slug == data["sub"]).first()
+    user: User | None = session.query(User).filter(User.slug == user_slug).first()
     if not user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
