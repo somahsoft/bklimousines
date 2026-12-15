@@ -17,3 +17,6 @@ wheels/
 .env.prod
 .env.dev
 
+# test coverage report
+.coverage
+
